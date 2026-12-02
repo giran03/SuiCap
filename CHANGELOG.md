@@ -1,8 +1,40 @@
 # Changelog
 
-## 0.1.3 (2026-11-16)
+## 0.1.4 (2026-12-02)
+
+### Added
+- **Clip editor**: **Edit** on a clip, or **Edit {n}** on several selected clips, opens them in the new **Editor** tab of the main window, with a video preview and a timeline. Your project stays open when you switch to another tab. This replaces the old Start/End trim fields.
+  - **Cut and join**: split (`S`), remove (`Del`), trim to the playhead (`I` / `O`), keep only one piece (`Shift+Del`) and reorder pieces (`Alt+←/→` or drag). Playback runs across pieces.
+  - **Navigation and undo**: undo and redo with `Ctrl+Z` / `Ctrl+Y`. Step frame by frame, jump between cuts with `↑`/`↓`, shuttle with `J`/`K`/`L`, and zoom the timeline. Press `?` for all shortcuts.
+  - **Audio tracks**: each track (Mix, Microphone, Game…) has its own mute, volume and level meter, heard live in the preview. The timeline shows a waveform.
+  - **Multitrack editing**: every audio track has its own lane on the timeline. Click a clip on a lane (or press `1`–`9`) to cut just that track with `S`, mute it with `M`, delete it with `Del` or change its volume. `M` with no clip picked mutes the whole piece. These edits are heard in the preview, can be undone, and use the Exact export. The **Tracks** button hides the lanes.
+  - **Smooth scrubbing**: the preview keeps up while you drag the playhead or a trim edge.
+  - **Fast export** joins clips without re-encoding when they were recorded with the same settings, and shows how far before each cut it will start.
+  - **Exact export** cuts on the exact frame with your GPU encoder, in H.264, HEVC or AV1, with a size and quality choice. You can keep the tracks separate or mix them to one track for sites like Discord. It shows a size estimate and progress, and can be cancelled.
+  - **Export presets**: pick **Under 20 MB** (Discord, free accounts), 25, 50 or 100 MB and the export chooses the bitrate and, if needed, a smaller frame size to fit; or **Share · 1080p**, **Small · 720p** or **Best quality**. **Browse…** chooses the export folder, and a toast with **Show in folder** appears when the file is saved.
+  - **Right-click menus** on tracks, audio clips, pieces, the timeline and the preview, and a toolbar with icons plus jump to the start or end and to the previous or next cut.
+  - In the library, an **Edited** filter, a **sort** menu (newest, oldest, name, largest) and an **edited** tag on files made in the editor.
+  - Your last edit is restored when you reopen the editor. Edited files are saved beside the original as `…_edit.mp4`/`.mkv`, and the storage limit never deletes them.
 
 ### Changed
+- **Window size**: SuiCap opens at 1400 × 875 and keeps a 16:10 shape when you resize it, down to 1280 × 800.
+- **Cleaner Settings**: Removed filler descriptions that only repeated their labels (Monitor, Corner, Size, Distance from the edge, Colors, Support the developer) and the Audio page subtitle.
+- **New file per app is now opt-in**: "Split when app switches" is now **New file when app switches** and is off by default, including for existing settings.
+
+### Fixed
+- **Recordings stay in one file**: Switching apps or leaving a full-screen game no longer cuts a recording into several files. With **Wait for game or app** on, the recording pauses while the target is away and resumes in the same file.
+- A capture restart (for example after a graphics reset) now continues the same file when the video format is unchanged.
+
+## 0.1.3 (2026-11-16)
+
+### Added
+- **Known-games list**: SuiCap now ships a built-in list of about 10,000 game programs (from Discord's public detectable-games list). Any of them that plays sound is sent to the **Game** audio track unless you already placed it elsewhere.
+- **Turn replay on or off shortcut** (default `Ctrl+Alt+F4`).
+- **Pause or resume recording** now has a default shortcut (`Ctrl+Alt+F5`).
+
+### Changed
+- **Grouped shortcuts**: Settings lists shortcuts under Replay clips, Capture & recording and Screenshots.
+- **Resolution picker** in Video settings is now a one-row selector (Native, 720p, 1080p, 1440p, 4K) instead of a dropdown.
 - **Automatic Game audio routing**: Detected games are now added automatically to the **Game** audio track by default (while other unlisted apps playing sound continue to be parked under **Not recorded**).
 - **Instant clip & screenshot feedback**: Saving a clip or taking a screenshot now plays the chime and flashes the recording badge immediately when triggered, before writing the file finishes.
 
