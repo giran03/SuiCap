@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
 
   interface Props {
     scrollEl: HTMLElement | undefined;
@@ -10,6 +10,9 @@
     hasError: boolean;
     settingsOpen: boolean;
     upBadge: boolean;
+    /** What the main column shows: the dashboard's sections, or the editor. */
+    view: "dash" | "editor";
+    onview: (view: "dash" | "editor") => void;
     onOpenSettings: () => void;
   }
 
@@ -22,6 +25,8 @@
     hasError,
     settingsOpen,
     upBadge,
+    view,
+    onview,
     onOpenSettings,
   }: Props = $props();
 
@@ -52,7 +57,11 @@
     },
   ] as const;
 
+  const EDITOR_ICON = "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12";
+
   let active = $state<string>("replay");
+  /** The item that is lit: the editor while it is shown, else the section being read. */
+  const shown = $derived(view === "editor" ? "editor" : active);
   let navEl = $state<HTMLElement>();
   let indicator = $state({ y: 0, h: 0, ready: false });
   let pinnedId: string | null = null;
@@ -61,17 +70,17 @@
   const PIN_RELEASE_PX = 160;
 
   function measure() {
-    const el = navEl?.querySelector<HTMLElement>('[data-id="' + active + '"]');
+    const el = navEl?.querySelector<HTMLElement>('[data-id="' + shown + '"]');
     if (el) indicator = { y: el.offsetTop, h: el.offsetHeight, ready: true };
   }
 
   $effect(() => {
-    void active;
+    void shown;
     measure();
   });
 
   function spy() {
-    if (!scrollEl || performance.now() < spyPausedUntil) return;
+    if (view !== "dash" || !scrollEl || performance.now() < spyPausedUntil) return;
     if (pinnedId) {
       if (pinnedY === null || Math.abs(scrollEl.scrollTop - pinnedY) < PIN_RELEASE_PX) {
         if (active !== pinnedId) active = pinnedId;
@@ -97,7 +106,15 @@
     if (current !== active) active = current;
   }
 
-  function go(id: string) {
+  /** From the editor, a section button first brings the dashboard back. */
+  async function leaveEditor() {
+    if (view === "dash") return;
+    onview("dash");
+    await tick();
+  }
+
+  async function go(id: string) {
+    await leaveEditor();
     const target = document.getElementById(id);
     if (!target) return;
     active = id;
@@ -111,7 +128,8 @@
     }, 900);
   }
 
-  function scrollTop() {
+  async function scrollTop() {
+    await leaveEditor();
     if (!scrollEl) return;
     active = ITEMS[0].id;
     pinnedId = ITEMS[0].id;
@@ -162,7 +180,7 @@
   });
 </script>
 
-<aside class="rail" aria-label="Dashboard navigation">
+<aside class="rail" aria-label="Navigation">
   <button type="button" class="brand-mark" aria-label="Scroll to top" title="Scroll to top" onclick={scrollTop}>
     <svg viewBox="0 0 256 256" aria-hidden="true">
       <path d="M48.3 36.0L76.3 52.17V203.83L48.3 220.0Z" fill="currentColor" />
@@ -184,9 +202,9 @@
       <button
         type="button"
         class="rail-item"
-        class:active={active === item.id}
+        class:active={shown === item.id}
         data-id={item.id}
-        aria-current={active === item.id ? "location" : undefined}
+        aria-current={shown === item.id ? "location" : undefined}
         title={item.tip}
         onclick={() => go(item.id)}
       >
@@ -199,6 +217,18 @@
         <span class="label">{item.id === "replay" && mode === "continuous" ? "Record" : item.label}</span>
       </button>
     {/each}
+    <button
+      type="button"
+      class="rail-item"
+      class:active={shown === "editor"}
+      data-id="editor"
+      aria-current={shown === "editor" ? "page" : undefined}
+      title="Editor · cut, join and export clips"
+      onclick={() => onview("editor")}
+    >
+      <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={EDITOR_ICON} /></svg></span>
+      <span class="label">Editor</span>
+    </button>
   </nav>
 
   <div class="rail-drag" data-tauri-drag-region aria-hidden="true"></div>

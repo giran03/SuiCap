@@ -1,5 +1,5 @@
 // Typed wrappers for the shell's commands and events (src-tauri/src/commands.rs).
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Codec = "av1" | "hevc" | "h264";
@@ -37,7 +37,7 @@ export interface ContinuousSettings {
   segment_mb: number;
   max_mins: number;
   wait_for_source: boolean;
-  split_on_app_change: boolean;
+  new_file_per_app: boolean;
   idle_pause_mins: number;
   min_free_gb: number;
   keep_replay_buffer: boolean;
@@ -291,6 +291,37 @@ export const api = {
   clipDelete: (path: string, permanent: boolean) => invoke<void>("clip_delete", { path, permanent }),
   clipOpen: (path: string) => invoke<void>("clip_open", { path }),
   clipReveal: (path: string) => invoke<void>("clip_reveal", { path }),
+  /** Opens (or focuses) the editor window on these library files. */
+  /** Lets the editor use library files; returns the paths to load them by. */
+  editorOpen: (paths: string[]) => invoke<string[]>("editor_open", { paths }),
+  /** Files queued for the editor before its page was ready; the call hands them over. */
+  editProbe: (path: string) => invoke<MediaInfo>("edit_probe", { path }),
+  /** Keyframe times in seconds between start and end. */
+  editKeyframes: (path: string, start: number, end: number) => invoke<number[]>("edit_keyframes", { path, start, end }),
+  /** Lossless copy of [start, end] seconds; returns the new file's path. */
+  editExportLossless: (path: string, start: number, end: number) =>
+    invoke<string>("edit_export_lossless", { path, start, end }),
+  editToolsStatus: () => invoke<{ ffmpeg: boolean }>("edit_tools_status"),
+  /** Allowlists saved library paths again (restoring a project); missing or invalid ones are skipped. */
+  editAllow: (paths: string[]) => invoke<string[]>("edit_allow", { paths }),
+  editCompat: (pieces: PieceSpec[]) => invoke<CompatResult>("edit_compat", { pieces }),
+  editEncoders: () => invoke<EncoderInfo[]>("edit_encoders"),
+  /** Estimated output size in bytes. */
+  editEstimate: (req: ExportRequest) => invoke<number>("edit_estimate", { req }),
+  /** Starts a background export; progress and the result arrive as events. */
+  editExport: (req: ExportRequest) => invoke<void>("edit_export", { req }),
+  /** Native folder picker for the export folder; null when cancelled. */
+  editPickExportDir: () => invoke<string | null>("edit_pick_export_dir"),
+  /** Shows a finished export in Explorer. */
+  editReveal: (path: string) => invoke<void>("edit_reveal", { path }),
+  editCancel: () => invoke<void>("edit_cancel"),
+  /** One small audio file per audio stream, playable through `mediaUrl`. */
+  editAudioTracks: (path: string) => invoke<AudioTrackFile[]>("edit_audio_tracks", { path }),
+  /** RMS loudness 0..1 per bucket for the audio stream at `position`. A new call cancels a running one. */
+  editWaveform: (path: string, position: number, buckets: number) =>
+    invoke<number[]>("edit_waveform", { path, position, buckets }),
+  /** Base64 PNG about 240 px wide, or null. */
+  editThumbnail: (path: string, time: number) => invoke<string | null>("edit_thumbnail", { path, time }),
   appInfo: () => invoke<AppInfo>("app_info"),
   openLink: (kind: "coffee" | "support" | "releases") => invoke<void>("open_link", { kind }),
   updateInfo: () => invoke<UpdateInfo>("update_info"),
@@ -344,4 +375,113 @@ export function onBadgeIcon(f: () => void): Promise<UnlistenFn> {
 
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}
+
+// ---- Editor (src-tauri/src/editor.rs) ----
+
+export interface AudioTrackInfo {
+  index: number;
+  /** Position among the audio streams, 0-based. */
+  position: number;
+  codec: string;
+  title: string;
+  channels: number;
+  sample_rate: number;
+}
+
+export interface MediaInfo {
+  path: string;
+  container: string;
+  duration: number;
+  fps: number;
+  fps_num: number;
+  fps_den: number;
+  total_frames: number;
+  width: number;
+  height: number;
+  video_codec: string;
+  audio: AudioTrackInfo[];
+}
+
+
+/** URL the webview can load a library file from (asset protocol; the shell allows only editor files). */
+export const mediaUrl = (path: string) => convertFileSrc(path);
+
+export interface PieceSpec {
+  path: string;
+  start_frame: number;
+  end_frame: number;
+  /** Parts of this piece's audio tracks that do not play at 100% (source frames). */
+  audio?: { position: number; start_frame: number; end_frame: number; volume: number }[];
+}
+
+/** Per project, by audio position (0-based); volume in percent, 0..200. */
+export interface TrackEdit {
+  position: number;
+  mute: boolean;
+  volume: number;
+}
+
+export type Resolution =
+  | { kind: "original" }
+  | { kind: "p1080" }
+  | { kind: "p720" }
+  | { kind: "p480" }
+  | { kind: "custom"; width: number; height: number };
+
+export type ExportQuality = "high" | "standard" | "small";
+
+export interface ExportRequest {
+  pieces: PieceSpec[];
+  mode: "lossless" | "exact";
+  container: "mp4" | "mkv";
+  codec: Codec;
+  size: Resolution;
+  quality: ExportQuality;
+  audio: "separate" | "mixdown";
+  tracks: TrackEdit[];
+  /** A folder from `editPickExportDir`; left out, the file goes beside the first clip. */
+  out_dir?: string | null;
+  /** Fit the file under this many MB; ffmpeg then picks the bitrate (and frame size) itself. */
+  target_mb?: number | null;
+}
+
+export interface CompatResult {
+  lossless: boolean;
+  reason: string | null;
+}
+
+export interface EncoderInfo {
+  codec: Codec;
+  encoder: string;
+  hardware: boolean;
+}
+
+export interface AudioTrackFile {
+  position: number;
+  index: number;
+  title: string;
+  /** A plain path; load it with `mediaUrl`. */
+  file: string;
+}
+
+export interface EditProgress {
+  percent: number;
+  time_s: number;
+  speed: string;
+}
+
+export interface EditFinished {
+  success: boolean;
+  cancelled: boolean;
+  message: string;
+  output: string | null;
+}
+
+export function onEditProgress(f: (p: EditProgress) => void): Promise<UnlistenFn> {
+  return listen<EditProgress>("edit_progress", (e) => f(e.payload));
+}
+
+export function onEditFinished(f: (r: EditFinished) => void): Promise<UnlistenFn> {
+  return listen<EditFinished>("edit_finished", (e) => f(e.payload));
 }

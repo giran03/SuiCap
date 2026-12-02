@@ -425,10 +425,13 @@ pub struct ContinuousSettings {
     pub segment_mb: u32,
     /// Auto-stop continuous recording after N active minutes in one session; 0 = unlimited.
     pub max_mins: u32,
-    /// In App (no display fallback) or Auto mode, wait without writing until the target window is active.
+    /// In App (no display fallback) or Auto mode, write nothing while the target window is away:
+    /// the recording starts when it appears and pauses, in the same file, when it leaves.
     pub wait_for_source: bool,
     /// Cut and start a new file under the new app folder when the captured application changes.
-    pub split_on_app_change: bool,
+    /// Opt-in. Replaces `split_on_app_change`, which was on by default and cut recordings on
+    /// every app switch; the new name drops that saved value.
+    pub new_file_per_app: bool,
     /// Auto-pause recording after N minutes without keyboard or mouse input; 0 = never.
     pub idle_pause_mins: u32,
     /// Stop cleanly before free space on the clips drive falls below N GB.
@@ -446,7 +449,7 @@ impl Default for ContinuousSettings {
             segment_mb: 0,
             max_mins: 0,
             wait_for_source: true,
-            split_on_app_change: true,
+            new_file_per_app: false,
             idle_pause_mins: 0,
             min_free_gb: 5,
             keep_replay_buffer: false,

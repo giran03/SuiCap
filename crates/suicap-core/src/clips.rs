@@ -158,7 +158,7 @@ pub fn delete(root: &Path, path: &Path, permanent: bool) -> Result<(), String> {
 }
 
 /// Without the `\\?\` prefix canonicalize adds; the shell mishandles it.
-fn shell_path(path: &Path) -> std::ffi::OsString {
+pub fn shell_path(path: &Path) -> std::ffi::OsString {
     let text = path.as_os_str().to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => rest.into(),
@@ -203,21 +203,35 @@ fn recycle(path: &Path) -> Result<(), String> {
 /// Reserves `<stem>_trim.<ext>` next to `path` (numbered if taken) by creating it empty, so
 /// two trims never pick the same name; the finished copy replaces the placeholder.
 fn reserve_trim_target(path: &Path) -> std::io::Result<PathBuf> {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let ext = path
         .extension()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let dir = path.parent().unwrap_or(Path::new(""));
+    reserve_target(path, path.parent().unwrap_or(Path::new("")), "trim", &ext)
+}
+
+/// Reserves `<stem>_edit.<ext>` (then `_edit-2`...) next to `path`, the output of the editor.
+/// The storage limit never deletes these (see [`is_suicap_name`]).
+pub fn reserve_edit_target(path: &Path, ext: &str) -> std::io::Result<PathBuf> {
+    reserve_target(path, path.parent().unwrap_or(Path::new("")), "edit", ext)
+}
+
+/// Like [`reserve_edit_target`], but the file is created in `dir` instead of beside `path`.
+pub fn reserve_edit_target_in(dir: &Path, path: &Path, ext: &str) -> std::io::Result<PathBuf> {
+    reserve_target(path, dir, "edit", ext)
+}
+
+fn reserve_target(path: &Path, dir: &Path, suffix: &str, ext: &str) -> std::io::Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut n = 1;
     loop {
         let out = if n == 1 {
-            dir.join(format!("{stem}_trim.{ext}"))
+            dir.join(format!("{stem}_{suffix}.{ext}"))
         } else {
-            dir.join(format!("{stem}_trim-{n}.{ext}"))
+            dir.join(format!("{stem}_{suffix}-{n}.{ext}"))
         };
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&out) {
             Ok(_) => return Ok(out),
@@ -261,9 +275,25 @@ pub fn trim(root: &Path, path: &Path, start_s: f64, end_s: f64) -> Result<PathBu
     }
 }
 
+/// A file the editor wrote: the name ends in `_edit` or `_edit-<n>` before the extension.
+fn is_edit_name(name: &str) -> bool {
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match stem.rsplit_once('-') {
+        Some((head, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => head.ends_with("_edit"),
+        _ => stem.ends_with("_edit"),
+    }
+}
+
 /// `<App>_YYYY-MM-DD_HH-MM-SS` in the name: how SuiCap names what it saves. The quota never
 /// touches anything else, so pointing the clips folder at Videos cannot cost other files.
+/// Edits the user made on purpose (`_edit`, `_edit-2`...) are never counted.
 fn is_suicap_name(name: &str) -> bool {
+    if is_edit_name(name) {
+        return false;
+    }
     let b = name.as_bytes();
     const SHAPE: &[u8; 19] = b"dddd-dd-dd_dd-dd-dd";
     b.windows(SHAPE.len()).any(|w| {
@@ -464,6 +494,50 @@ mod tests {
             .unwrap()
             .set_modified(t)
             .unwrap();
+    }
+
+    #[test]
+    fn edits_are_not_suicap_names_so_the_quota_keeps_them() {
+        let stamp = "Game_2026-12-01_10-00-00";
+        assert!(is_suicap_name(&format!("{stamp}.mp4")));
+        assert!(is_suicap_name(&format!("{stamp}_trim.mkv")));
+        for edit in ["_edit.mp4", "_edit-2.mkv", "_edit-17.mp4", "_edit_edit.mp4"] {
+            assert!(!is_suicap_name(&format!("{stamp}{edit}")), "{edit}");
+        }
+        assert!(
+            is_suicap_name(&format!("{stamp}_editor.mp4")),
+            "only the exact suffix counts"
+        );
+        assert!(is_suicap_name(&format!("{stamp}_edit-x.mp4")));
+    }
+
+    #[test]
+    fn edit_targets_are_reserved_and_numbered() {
+        let d = temp("reserve-edit");
+        let src = d.join("Game_2026-12-01_10-00-00.mkv");
+        let a = reserve_edit_target(&src, "mp4").unwrap();
+        let b = reserve_edit_target(&src, "mp4").unwrap();
+        assert_eq!(a.file_name().unwrap(), "Game_2026-12-01_10-00-00_edit.mp4");
+        assert_eq!(b.file_name().unwrap(), "Game_2026-12-01_10-00-00_edit-2.mp4");
+        assert!(a.exists() && b.exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_edit_can_be_reserved_in_another_folder() {
+        let src_dir = temp("edit-src");
+        let out_dir = temp("edit-out");
+        let src = src_dir.join("Game_2026-12-01_10-00-00.mp4");
+        let a = reserve_edit_target_in(&out_dir, &src, "mkv").unwrap();
+        assert_eq!(a, out_dir.join("Game_2026-12-01_10-00-00_edit.mkv"));
+        assert!(a.exists());
+        assert_eq!(
+            std::fs::read_dir(&src_dir).unwrap().count(),
+            0,
+            "nothing lands beside the source"
+        );
+        std::fs::remove_dir_all(src_dir).unwrap();
+        std::fs::remove_dir_all(out_dir).unwrap();
     }
 
     #[test]

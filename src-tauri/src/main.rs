@@ -2,9 +2,11 @@
 //! work lives in `suicap-core`; this crate only drives it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod aspect;
 mod autoadd;
 mod badge;
 mod commands;
+mod editor;
 mod feedback;
 mod power;
 mod state;
@@ -202,6 +204,22 @@ fn main() {
             commands::update_check,
             commands::update_download,
             commands::update_install,
+            editor::editor_open,
+            editor::edit_probe,
+            editor::edit_keyframes,
+            editor::edit_export_lossless,
+            editor::edit_tools_status,
+            editor::edit_allow,
+            editor::edit_compat,
+            editor::edit_encoders,
+            editor::edit_estimate,
+            editor::edit_export,
+            editor::edit_cancel,
+            editor::edit_pick_export_dir,
+            editor::edit_reveal,
+            editor::edit_audio_tracks,
+            editor::edit_waveform,
+            editor::edit_thumbnail,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -220,6 +238,7 @@ fn main() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("SuiCap"));
             let (autostart, arm) = (settings.autostart, settings.arm_on_start);
             app.manage(AppState::new(settings, warning, path, clips, temp));
+            app.manage(editor::EditorState::default());
             let state = handle.state::<AppState>();
             suicap_core::mux::set_temp_dir(Some(state.temp_dir()));
             let removed = suicap_core::clips::cleanup_temp_files(&state.clips_dir())

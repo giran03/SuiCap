@@ -471,6 +471,12 @@ pub struct VideoPath {
 impl VideoPath {
     /// Build the whole path and convert the first frame; the clock starts now.
     pub fn open(opts: &VideoOptions) -> Result<Self> {
+        Self::open_with(opts, true)
+    }
+
+    /// `clamp_fps: false` keeps the preset's frame rate even if the monitor now refreshes
+    /// slower, so a rebuilt path can keep writing the file the old one started.
+    fn open_with(opts: &VideoOptions, clamp_fps: bool) -> Result<Self> {
         capture::com_init();
         capture::mmcss("Capture"); // video thread must not lose ticks to audio threads
         encode::set_log_quiet(false); // warnings and errors only
@@ -489,7 +495,7 @@ impl VideoPath {
             preset.width = (output.width.clamp(320, 7680) as u32) & !1;
             preset.height = (output.height.clamp(320, 7680) as u32) & !1;
         }
-        if output.refresh_hz > 0 {
+        if clamp_fps && output.refresh_hz > 0 {
             preset.fps = preset.fps.min(output.refresh_hz); // plan §1: clamp to refresh rate
         }
         trace.mark("adapters enumerated");
@@ -1443,6 +1449,17 @@ fn send_record_packet(recorder: &mut Option<Recorder>, rec_workers: &mut RecWork
     }
 }
 
+/// While the video path is rebuilt no video ticks run, so this may wait for the writer
+/// instead of giving up on a full queue. A dead writer is noticed by the next normal send.
+fn record_audio_while_rebuilding(audio: Option<&AudioPath>, recorder: Option<&Recorder>) {
+    let _ = drain_audio(audio, |p| {
+        if let Some(rec) = recorder.filter(|r| !r.paused) {
+            let _ = rec.tx.send(RecMsg::Packet(p));
+        }
+        Ok(())
+    });
+}
+
 fn reap_recordings(workers: &mut RecWorkers, all: bool, on_event: &dyn Fn(SessionEvent)) {
     let mut i = 0;
     while i < workers.len() {
@@ -1577,6 +1594,8 @@ struct ContinuousRun {
     auto_record: bool,
     manual_paused: bool,
     idle_paused: bool,
+    /// The wanted game or app is away: the running file is paused, never cut.
+    source_paused: bool,
     waiting_for_source: bool,
     prior_active_us: i64,
     prior_bytes: u64,
@@ -1593,6 +1612,7 @@ impl ContinuousRun {
             auto_record: is_continuous,
             manual_paused: false,
             idle_paused: false,
+            source_paused: false,
             waiting_for_source: false,
             prior_active_us: 0,
             prior_bytes: 0,
@@ -1606,7 +1626,7 @@ impl ContinuousRun {
     }
 
     fn effective_paused(&self) -> bool {
-        self.manual_paused || self.idle_paused
+        self.manual_paused || self.idle_paused || self.source_paused
     }
 
     fn accumulate_and_stop(&mut self, recorder: &mut Option<Recorder>, rec_workers: &mut RecWorkers, is_split: bool) {
@@ -1616,6 +1636,7 @@ impl ContinuousRun {
         }
         stop_recorder(recorder, rec_workers, None, is_split);
         self.split_pending = false;
+        self.source_paused = false;
     }
 
     fn check_disk_space(
@@ -1768,16 +1789,9 @@ fn run_session(
                     run.continuous.wait_for_source,
                     v.stats.capture_kind,
                 );
-                if !ready {
-                    run.waiting_for_source = true;
-                    if recorder.is_some() {
-                        run.accumulate_and_stop(&mut recorder, &mut rec_workers, true);
-                        run.manual_paused = false;
-                        run.idle_paused = false;
-                    }
-                } else {
-                    run.waiting_for_source = false;
-                    if recorder.is_none() {
+                run.waiting_for_source = !ready;
+                if recorder.is_none() {
+                    if ready {
                         run.start_segment(
                             &mut recorder,
                             &mut rec_workers,
@@ -1788,6 +1802,9 @@ fn run_session(
                             on_event,
                         );
                     }
+                } else if run.source_paused == ready {
+                    run.source_paused = !ready;
+                    apply_pause(&mut recorder, &mut rec_workers, run.effective_paused(), on_event);
                 }
             }
             for p in packets.drain(..) {
@@ -1933,7 +1950,7 @@ fn run_session(
             reap_shots(&mut shots, false, on_event);
             if index % fps == 0 {
                 if run.is_continuous {
-                    if run.continuous.split_on_app_change
+                    if run.continuous.new_file_per_app
                         && !run.effective_paused()
                         && let Some(rec) = recorder.as_ref()
                         && rec.packets() > 0
@@ -2019,7 +2036,9 @@ fn run_session(
         // change), back off between attempts. Audio keeps running; its packets are
         // dropped by the empty buffer until the first new keyframe.
         on_event(SessionEvent::Recovering(failure.to_string()));
-        run.accumulate_and_stop(&mut recorder, &mut rec_workers, run.is_continuous);
+        // A running recording stays open: the rebuilt path is asked for the same output so it
+        // can go on in the same file. Audio keeps being written meanwhile.
+        let same_output = video.as_ref().map(|v| (v.preset(), v.stats.codec));
         video = None;
         buf.flush();
         let mut attempt = 0;
@@ -2046,9 +2065,21 @@ fn run_session(
                     }
                     Ok(SessionCmd::RecordStop) => {
                         run.auto_record = false;
+                        run.manual_paused = false;
+                        run.idle_paused = false;
                         run.waiting_for_source = false;
+                        run.accumulate_and_stop(&mut recorder, &mut rec_workers, false);
                     }
-                    Ok(SessionCmd::RecordTogglePause | SessionCmd::RecordSplit) => {}
+                    Ok(SessionCmd::RecordTogglePause) => {
+                        if recorder.is_some() {
+                            run.manual_paused = !run.manual_paused;
+                            if !run.manual_paused {
+                                run.idle_paused = false;
+                            }
+                            apply_pause(&mut recorder, &mut rec_workers, run.effective_paused(), on_event);
+                        }
+                    }
+                    Ok(SessionCmd::RecordSplit) => {}
                     Ok(SessionCmd::UpdateContinuous(new_c)) => run.continuous = new_c,
                     Ok(SessionCmd::Preview(_, reply)) => {
                         let _ = reply.send(Err("capture is restarting".into()));
@@ -2060,20 +2091,34 @@ fn run_session(
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                 }
-                let _ = drain_audio(audio.as_ref(), |_| Ok(()));
+                record_audio_while_rebuilding(audio.as_ref(), recorder.as_ref());
                 reap(&mut workers, false, on_event);
                 reap_recordings(&mut rec_workers, false, on_event);
             }
-            match VideoPath::open(&opts.video) {
+            let mut video_opts = opts.video.clone();
+            // The last attempt drops the pin: capturing again matters more than one file.
+            let pinned = same_output.filter(|_| recorder.is_some() && attempt < REBUILD_ATTEMPTS);
+            if let Some((preset, codec)) = pinned {
+                video_opts.preset = preset;
+                video_opts.codec = codec;
+            }
+            match VideoPath::open_with(&video_opts, pinned.is_none()) {
                 Ok(new) => break new,
                 Err(e) if attempt >= REBUILD_ATTEMPTS => break 'session Err(e),
                 Err(e) => on_event(SessionEvent::Recovering(format!("attempt {attempt} failed: {e}"))),
             }
         };
-        match v.stream_params() {
-            Ok(params) => streams = mux_streams(Arc::new(params), audio.as_ref()),
+        let params = match v.stream_params() {
+            Ok(params) => params,
             Err(e) => break 'session Err(e),
+        };
+        // Opening the path can take seconds; write the audio that piled up before it overflows.
+        record_audio_while_rebuilding(audio.as_ref(), recorder.as_ref());
+        // One file holds one video format. Only a real change of it starts a new file.
+        if recorder.is_some() && !streams[usize::from(VIDEO_STREAM)].params.same_format(&params) {
+            run.accumulate_and_stop(&mut recorder, &mut rec_workers, run.is_continuous);
         }
+        streams = mux_streams(Arc::new(params), audio.as_ref());
         estimate_mb = estimate(&v);
         on_event(armed_event(&v, &notes));
         video = Some(v);
@@ -2379,6 +2424,32 @@ mod continuous_tests {
 
         let display = config::SourceSettings::default();
         assert!(source_ready_for_continuous(&display, true, "display"));
+    }
+
+    fn test_session_options() -> SessionOptions {
+        SessionOptions {
+            mode: config::RecordingMode::Replay,
+            continuous: config::ContinuousSettings::default(),
+            buffer_secs: 30,
+            video: VideoOptions::default(),
+            audio: None,
+            clips_dir: std::env::temp_dir(),
+            container: config::Container::Mp4,
+        }
+    }
+
+    #[test]
+    fn a_missing_source_pauses_the_recording_alongside_other_pauses() {
+        let mut run = ContinuousRun::new(&SessionOptions {
+            mode: config::RecordingMode::Continuous,
+            ..test_session_options()
+        });
+        assert!(!run.effective_paused());
+        run.source_paused = true;
+        assert!(run.effective_paused());
+        let mut recorder = None;
+        run.accumulate_and_stop(&mut recorder, &mut Vec::new(), false);
+        assert!(!run.effective_paused());
     }
 
     #[test]

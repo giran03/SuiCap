@@ -117,6 +117,7 @@ pub fn config_set(app: AppHandle, settings: Settings) -> CmdResult<Status> {
     }
     let state = app.state::<AppState>();
     let old = state.settings();
+    check_folder_changes(&old, &settings)?;
     settings.save(&state.settings_path).map_err(|e| e.to_string())?;
     state.set_settings(settings.clone());
     suicap_core::mux::set_temp_dir(Some(state.temp_dir()));
@@ -342,7 +343,7 @@ pub fn reveal_last_clip(state: State<'_, AppState>) -> CmdResult<()> {
     explorer(&[arg])
 }
 
-fn explorer(args: &[std::ffi::OsString]) -> CmdResult<()> {
+pub(crate) fn explorer(args: &[std::ffi::OsString]) -> CmdResult<()> {
     let exe = std::env::var_os("WINDIR")
         .map(|w| PathBuf::from(w).join("explorer.exe"))
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
@@ -365,17 +366,83 @@ pub async fn pick_temp_dir(app: AppHandle) -> CmdResult<Option<String>> {
     pick_dir_starting_at(&app, app.state::<AppState>().temp_dir())
 }
 
-fn pick_dir_starting_at(app: &AppHandle, start: PathBuf) -> CmdResult<Option<String>> {
+/// Folders the user chose in the native folder picker this session. The clips and temp
+/// folders may only change to one of these (or back to the default), so a page can never
+/// point SuiCap's library, and with it the editor, at a folder the user did not pick.
+static PICKED_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Whether the native folder picker returned exactly this folder earlier in this session.
+pub(crate) fn was_picked(dir: &std::path::Path) -> bool {
+    PICKED_DIRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|p| p == dir)
+}
+
+fn remember_picked(dir: &std::path::Path) {
+    let mut picked = PICKED_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    if !picked.iter().any(|p| p == dir) {
+        picked.push(dir.to_path_buf());
+    }
+}
+
+/// A clips or temp folder change is allowed when it keeps the folder, resets it to the
+/// default, or names a folder the picker returned.
+fn folder_change_allowed(old: &Option<PathBuf>, new: &Option<PathBuf>, picked: &[PathBuf]) -> bool {
+    match new {
+        None => true,
+        Some(dir) => old.as_ref() == Some(dir) || picked.iter().any(|p| p == dir),
+    }
+}
+
+fn check_folder_changes(old: &Settings, new: &Settings) -> CmdResult<()> {
+    let picked = PICKED_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    if !folder_change_allowed(&old.clips_dir, &new.clips_dir, &picked) {
+        return Err("choose the clips folder with the Browse button".into());
+    }
+    if !folder_change_allowed(&old.temp_dir, &new.temp_dir, &picked) {
+        return Err("choose the temp folder with the Browse button".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn pick_dir_starting_at(app: &AppHandle, start: PathBuf) -> CmdResult<Option<String>> {
     let mut dialog = app.dialog().file();
     if start.exists() {
         dialog = dialog.set_directory(start);
     }
     match dialog.blocking_pick_folder() {
         None => Ok(None),
-        Some(p) => p
-            .into_path()
-            .map(|p| Some(p.to_string_lossy().into_owned()))
-            .map_err(|e| e.to_string()),
+        Some(p) => {
+            let dir = p.into_path().map_err(|e| e.to_string())?;
+            remember_picked(&dir);
+            Ok(Some(dir.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::folder_change_allowed;
+    use std::path::PathBuf;
+
+    #[test]
+    fn folder_changes_need_the_picker() {
+        let a = Some(PathBuf::from(r"D:\Clips"));
+        let b = Some(PathBuf::from(r"C:\Users\me"));
+        let picked = [PathBuf::from(r"E:\Picked")];
+        assert!(folder_change_allowed(&a, &a, &picked), "unchanged");
+        assert!(folder_change_allowed(&a, &None, &picked), "reset to default");
+        assert!(!folder_change_allowed(&a, &b, &picked), "arbitrary path from the page");
+        assert!(
+            !folder_change_allowed(&None, &b, &picked),
+            "arbitrary path from the default"
+        );
+        assert!(
+            folder_change_allowed(&a, &Some(PathBuf::from(r"E:\Picked")), &picked),
+            "picked"
+        );
     }
 }
 

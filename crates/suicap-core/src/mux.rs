@@ -29,7 +29,7 @@ pub enum MuxError {
 
 pub type Result<T> = std::result::Result<T, MuxError>;
 
-fn check(call: &'static str, code: i32) -> Result<i32> {
+pub(crate) fn check(call: &'static str, code: i32) -> Result<i32> {
     if code >= 0 {
         Ok(code)
     } else {
@@ -488,7 +488,7 @@ pub fn spawn_save(
         .expect("spawning the mux thread")
 }
 
-struct InFormat(*mut ffi::AVFormatContext);
+pub(crate) struct InFormat(pub(crate) *mut ffi::AVFormatContext);
 
 impl Drop for InFormat {
     fn drop(&mut self) {
@@ -499,14 +499,14 @@ impl Drop for InFormat {
     }
 }
 
-struct OutFormat {
-    fmt: *mut ffi::AVFormatContext,
-    tmp: PathBuf,
-    finished: bool,
+pub(crate) struct OutFormat {
+    pub(crate) fmt: *mut ffi::AVFormatContext,
+    pub(crate) tmp: PathBuf,
+    pub(crate) finished: bool,
 }
 
 impl OutFormat {
-    unsafe fn close(&mut self) {
+    pub(crate) unsafe fn close(&mut self) {
         if self.fmt.is_null() {
             return;
         }
@@ -533,7 +533,7 @@ impl Drop for OutFormat {
     }
 }
 
-struct AvPacket(*mut ffi::AVPacket);
+pub(crate) struct AvPacket(pub(crate) *mut ffi::AVPacket);
 
 impl Drop for AvPacket {
     fn drop(&mut self) {
@@ -696,7 +696,7 @@ pub fn duration_us(path: &Path) -> Result<Option<i64>> {
 ///
 /// # Safety
 /// `cpath` must be a valid C string.
-unsafe fn open_media(cpath: &std::ffi::CStr) -> Result<InFormat> {
+pub(crate) unsafe fn open_media(cpath: &std::ffi::CStr) -> Result<InFormat> {
     // SAFETY: caller guarantees `cpath`; the dictionary is freed before returning.
     unsafe {
         let mut opts: *mut ffi::AVDictionary = ptr::null_mut();

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Clip library: thumbnails, lossless trim, delete (to the Recycle Bin) and the storage limit.
+  // Clip library: thumbnails, editor launch, delete (to the Recycle Bin) and the storage limit.
   import { onMount } from "svelte";
   import { flip } from "svelte/animate";
   import { fade, scale, slide } from "svelte/transition";
@@ -9,11 +9,27 @@
   import SliderField from "./SliderField.svelte";
   import { copyText, isTextField, showMenu } from "./menu-state.svelte";
 
-  let { s, edit }: { s: Settings; edit: (f: (d: Settings) => void, delay?: number) => void } = $props();
+  let { s, edit, onEdit }: { s: Settings; edit: (f: (d: Settings) => void, delay?: number) => void; onEdit: (paths: string[]) => void } = $props();
 
   let clips = $state<ClipEntry[]>([]);
   let loaded = $state(false);
-  let filter = $state<"all" | "video" | "image">("all");
+  let filter = $state<"all" | "video" | "edited" | "image">("all");
+  type SortKey = "new" | "old" | "name" | "big";
+  const SORTS: { key: SortKey; label: string }[] = [
+    { key: "new", label: "Newest first" },
+    { key: "old", label: "Oldest first" },
+    { key: "name", label: "Name (A–Z)" },
+    { key: "big", label: "Largest first" },
+  ];
+  let sort = $state<SortKey>("new");
+  /** A clip made in the editor: its name ends in "_edit" (or "_edit-2"…). */
+  const isEdited = (c: ClipEntry) => /_edit(-\d+)?\.[^.]+$/i.test(c.name);
+  const order: Record<SortKey, (a: ClipEntry, b: ClipEntry) => number> = {
+    new: (a, b) => b.modified - a.modified,
+    old: (a, b) => a.modified - b.modified,
+    name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+    big: (a, b) => b.size - a.size,
+  };
   let error = $state("");
   let notice = $state("");
   /** The clip(s) the delete dialog is open for. */
@@ -22,7 +38,17 @@
   let anchor = $state<string | null>(null);
   let grid = $state<HTMLElement>();
 
-  const shown = $derived(clips.filter((c) => filter === "all" || c.kind === filter));
+  const shown = $derived(
+    clips
+      .filter((c) => filter === "all" || (filter === "edited" ? c.kind === "video" && isEdited(c) : filter === "video" ? c.kind === "video" && !isEdited(c) : c.kind === filter))
+      .sort((a, b) => order[sort](a, b) || a.path.localeCompare(b.path)),
+  );
+  function sortMenu(e: MouseEvent) {
+    showMenu(
+      e,
+      SORTS.map((o) => ({ label: o.label, checked: sort === o.key, run: () => (sort = o.key) })),
+    );
+  }
   const totalBytes = $derived(clips.reduce((n, c) => n + c.size, 0));
   const selectedItems = $derived(shown.filter((c) => selected.has(c.path)));
   const selectedBytes = $derived(selectedItems.reduce((n, c) => n + c.size, 0));
@@ -57,17 +83,6 @@
 
   const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
   const when = (t: number) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-  const clock = (secs: number) => {
-    const t = Math.max(0, secs);
-    const m = Math.floor(t / 60);
-    return `${m}:${(t - m * 60).toFixed(1).padStart(4, "0")}`;
-  };
-  /** "90", "1:30" or "1:30.5" to seconds. */
-  function parseTime(text: string): number | null {
-    const m = text.trim().match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
-    return m ? +(m[1] ?? 0) * 60 + +m[2] : null;
-  }
-
   // ---- Thumbnails: fetched when a card scrolls into view, bounded LRU-ish FIFO cache ----
   const MAX_THUMB_CACHE = 60;
   const thumbs = $state<Record<string, string | null>>({});
@@ -117,37 +132,13 @@
     run(() => api.clipOpen(c.path));
   }
 
-  // ---- Trim ----
-  let trimming = $state<string | null>(null);
-  let trim = $state({ start: "0:00.0", end: "", length: null as number | null, busy: false });
-
-  async function openTrim(c: ClipEntry) {
-    if (trimming === c.path) {
-      trimming = null;
-      return;
-    }
-    trimming = c.path;
-    trim = { start: "0:00.0", end: "", length: null, busy: false };
-    const len = await api.clipDuration(c.path).catch(() => null);
-    if (trimming !== c.path) return;
-    trim.length = len;
-    trim.end = len ? clock(len) : "";
-  }
-
-  async function doTrim(c: ClipEntry) {
-    const a = parseTime(trim.start);
-    const b = parseTime(trim.end);
-    if (a === null || b === null) return void (error = "Type times like 90, 1:30 or 1:30.5.");
-    if (b - a < 0.5) return void (error = "The end must be at least half a second after the start.");
-    trim.busy = true;
-    await run(async () => {
-      const out = await api.clipTrim(c.path, a, Math.min(b, trim.length ?? b));
-      notice = `Saved ${out.split("\\").pop()}`;
-      trimming = null;
-      await refresh();
-    });
-    trim.busy = false;
-  }
+  // ---- Edit: shows the Editor tab with the clip in it ----
+  const editPaths = (paths: string[]) => run(async () => onEdit(await api.editorOpen(paths)));
+  const openEditor = (c: ClipEntry) => editPaths([c.path]);
+  /** Every selected video, oldest first, so continuous-mode segments line up in order. */
+  const editSelected = () =>
+    editPaths(selectedItems.filter((c) => c.kind === "video").sort((a, b) => a.modified - b.modified || a.path.localeCompare(b.path)).map((c) => c.path));
+  const selectedVideos = $derived(selectedItems.filter((c) => c.kind === "video").length);
 
   function toggleSelect(c: ClipEntry, shiftKey = false) {
     const next = new Set(selected);
@@ -199,7 +190,6 @@
       if (r.status === "fulfilled") {
         ok++;
         nextSel.delete(items[i].path);
-        if (trimming === items[i].path) trimming = null;
       } else if (!firstErr) {
         firstErr = errorText(r.reason);
       }
@@ -239,7 +229,7 @@
       { label: c.kind === "video" ? "Play" : "Open", disabled: opening !== null, run: () => openClip(c) },
       { label: "Show in folder", run: () => run(() => api.clipReveal(c.path)) },
       { label: "Copy path", run: () => copyText(c.path) },
-      { label: "Trim…", disabled: c.kind !== "video", run: () => openTrim(c) },
+      { label: "Edit…", disabled: c.kind !== "video", run: () => openEditor(c) },
       { separator: true },
       { label: selected.has(c.path) ? "Deselect" : "Select", run: () => toggleSelect(c) },
       { label: `Select all (${shown.length})`, disabled: shown.length === 0, hint: "Ctrl+A", run: selectAll },
@@ -372,11 +362,13 @@
       options={[
         { value: "all", label: "All" },
         { value: "video", label: "Clips" },
+        { value: "edited", label: "Edited" },
         { value: "image", label: "Screenshots" },
       ]}
       value={filter}
       onselect={(v) => (filter = v)}
     />
+    <button class="btn ghost" aria-haspopup="menu" title="Sort the library" onclick={sortMenu}>{SORTS.find((o) => o.key === sort)?.label}</button>
     <button class="btn ghost" onclick={() => run(api.openClipsFolder)}>Open folder</button>
   </div>
 </div>
@@ -387,6 +379,9 @@
     <div class="sel-acts">
       {#if !allSelected}
         <button class="btn ghost" onclick={selectAll}>Select all ({shown.length})</button>
+      {/if}
+      {#if selectedVideos > 0}
+        <button class="btn ghost" onclick={editSelected}>Edit {selectedVideos}</button>
       {/if}
       <button class="btn danger" onclick={() => (confirming = [...selectedItems])}>Delete {selectedItems.length}…</button>
       <button class="btn ghost" onclick={clearSelection}>Clear</button>
@@ -399,7 +394,7 @@
     {#if clips.length === 0}
       Nothing here yet. Save a clip with a shortcut, or take a screenshot (Ctrl+Alt+F8).
     {:else}
-      No {filter === "video" ? "clips" : "screenshots"} yet.
+      No {filter === "video" ? "clips" : filter === "edited" ? "edited clips" : "screenshots"} yet.
     {/if}
   </section>
 {/if}
@@ -408,6 +403,7 @@
   {#each shown as c (c.path)}
     {@const isSel = selected.has(c.path)}
     {@const ext = c.name.split(".").pop()?.toLowerCase() ?? ""}
+    {@const edited = isEdited(c)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <article class="clip" class:selected={isSel} animate:flip={{ duration: 260, easing: cubicOut }} transition:fade={{ duration: 160 }} oncontextmenu={(e) => menu(e, c)}>
       <div class="thumb-wrap">
@@ -423,7 +419,10 @@
               {/if}
             </svg>
           {/if}
-          <span class="kind" data-ext={ext}>{ext}</span>
+          <span class="tags">
+            {#if edited}<span class="kind edited" title="Made in the editor">edited</span>{/if}
+            <span class="kind" data-ext={ext}>{ext}</span>
+          </span>
           {#if opening === c.path}
             <span class="opening-cue" transition:fade={{ duration: 140 }}><i class="spin"></i>Opening…</span>
           {/if}
@@ -451,20 +450,10 @@
       <div class="actions">
         <button class="btn ghost" onclick={() => run(() => api.clipReveal(c.path))}>Show</button>
         {#if c.kind === "video"}
-          <button class="btn ghost" class:active={trimming === c.path} onclick={() => openTrim(c)}>Trim</button>
+          <button class="btn ghost" onclick={() => openEditor(c)}>Edit</button>
         {/if}
         <button class="btn ghost del" onclick={() => (confirming = [c])}>Delete</button>
       </div>
-      {#if trimming === c.path}
-        <div class="trim" transition:slide={{ duration: 220, easing: cubicOut }}>
-          <label>Start <input bind:value={trim.start} spellcheck="false" inputmode="decimal" /></label>
-          <label>End <input bind:value={trim.end} spellcheck="false" inputmode="decimal" /></label>
-          <button class="btn primary" disabled={trim.busy} onclick={() => doTrim(c)}>{trim.busy ? "Saving…" : "Save trimmed copy"}</button>
-          <p class="hint">
-            {trim.length ? `Length ${clock(trim.length)}. ` : ""}Lossless: the cut starts at the nearest keyframe before your start (up to a second or two early). The original is kept.
-          </p>
-        </div>
-      {/if}
     </article>
   {/each}
 </div>
@@ -728,10 +717,14 @@
     stroke-width: 1.8;
     stroke-linejoin: round;
   }
-  .kind {
+  .tags {
     position: absolute;
     right: 8px;
     bottom: 8px;
+    display: flex;
+    gap: 4px;
+  }
+  .kind {
     padding: 2px 7px;
     border-radius: 6px;
     background: rgb(0 0 0 / 0.68);
@@ -750,6 +743,10 @@
   .kind[data-ext="mkv"] {
     background: rgb(124 58 237 / 0.88);
     border-color: rgb(196 181 253 / 0.45);
+  }
+  .kind.edited {
+    background: rgb(219 39 119 / 0.88);
+    border-color: rgb(249 168 212 / 0.45);
   }
   .kind[data-ext="png"] {
     background: rgb(5 150 105 / 0.88);
@@ -808,8 +805,7 @@
     background: transparent;
     color: var(--text-2);
   }
-  .btn.ghost:hover,
-  .btn.ghost.active {
+  .btn.ghost:hover {
     background: var(--surface-2);
     color: var(--text);
   }
@@ -899,43 +895,5 @@
   }
   .modal-actions .cancel {
     height: 32px;
-  }
-  .trim {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 8px;
-    padding: 4px 12px 12px;
-  }
-  .trim label {
-    display: grid;
-    min-width: 0;
-    gap: 4px;
-    color: var(--text-3);
-    font-size: 11.5px;
-  }
-  .trim input {
-    width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-    height: 30px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: var(--surface-3);
-    color: var(--text);
-    font: 500 13px var(--font);
-    font-variant-numeric: tabular-nums;
-  }
-  .trim .btn.primary {
-    grid-column: 1 / -1;
-    min-width: 0;
-  }
-  .hint {
-    grid-column: 1 / -1;
-    min-width: 0;
-    margin: 0;
-    color: var(--text-3);
-    font-size: 11.5px;
-    line-height: 1.35;
   }
 </style>

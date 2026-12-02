@@ -19,13 +19,25 @@
 
   function measure() {
     const b = root?.querySelectorAll<HTMLButtonElement>("button")[index];
-    if (b) thumb = { x: b.offsetLeft, w: b.offsetWidth, ready: true };
+    // Same place: leave the state alone, so a window resize does not re-render every segmented control.
+    if (b && (b.offsetLeft !== thumb.x || b.offsetWidth !== thumb.w || !thumb.ready)) {
+      thumb = { x: b.offsetLeft, w: b.offsetWidth, ready: true };
+    }
   }
 
   $effect(() => {
     void index;
     void options.length;
     measure();
+  });
+
+  // The buttons can change size after the first measure (fonts arriving, a narrower parent):
+  // watch the group so the thumb always sits under the current button.
+  $effect(() => {
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    return () => ro.disconnect();
   });
 </script>
 

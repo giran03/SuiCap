@@ -6,6 +6,8 @@
   import HotkeyInput from "./HotkeyInput.svelte";
   import AudioPage from "./AudioPage.svelte";
   import ClipsPage from "./ClipsPage.svelte";
+  import Editor from "./editor/Editor.svelte";
+  import { ed } from "./editor/editor-state.svelte";
   import BadgeIcon, { BADGE_ICONS } from "./BadgeIcon.svelte";
   import Toggle from "./Toggle.svelte";
   import Seg from "./Seg.svelte";
@@ -36,6 +38,16 @@
   let actionError = $state("");
   let settingsOpen = $state(false);
   let dashEl = $state<HTMLElement>();
+  // The main column shows the dashboard or the editor. The editor is loaded the first time it is shown
+  // and then kept, so its project, undo history and playback position survive a visit to the dashboard.
+  let view = $state<"dash" | "editor">("dash");
+  let editorLoaded = $state(false);
+  function showEditor(paths: string[] = []) {
+    view = "editor";
+    editorLoaded = true;
+    void ed.start(paths);
+  }
+  const setView = (v: "dash" | "editor") => (v === "editor" ? showEditor() : (view = "dash"));
   let tab = $state<"general" | "storage" | "appearance" | "updates" | "about">("general");
   const tabs = [
     { id: "general", label: "General", tile: "#8e8e93", icon: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6" },
@@ -617,7 +629,7 @@
   });
 
   async function refreshPreview(force = false) {
-    if (!force && (!previewLive || document.hidden || settingsOpen)) return;
+    if (!force && (!previewLive || document.hidden || settingsOpen || view !== "dash")) return;
     if (previewBusy) {
       if (force) previewQueued = true;
       return;
@@ -718,11 +730,13 @@
     hasError={status?.phase === "error"}
     {settingsOpen}
     {upBadge}
+    {view}
+    onview={setView}
     onOpenSettings={() => (settingsOpen = true)}
   />
 
   <div class="main-col">
-    <header class="top" data-tauri-drag-region>
+    <header class="top" class:slim={view === "editor"} data-tauri-drag-region>
       <div class="word" data-tauri-drag-region>SuiCap</div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="stats" data-tauri-drag-region oncontextmenu={replayMenu}>
@@ -770,7 +784,13 @@
       <TitleBar />
     </header>
 
-    <main class="dash" bind:this={dashEl} use:dragscroll>
+    {#if editorLoaded}
+      <div class="editor-host" hidden={view !== "editor"}>
+        <Editor active={view === "editor" && !settingsOpen} />
+      </div>
+    {/if}
+
+    <main class="dash" bind:this={dashEl} hidden={view !== "dash"} use:dragscroll>
       {#if status?.settings_warning}
         <p class="banner warn" transition:slide={{ duration: 260, easing: cubicOut }}>{status.settings_warning}</p>
       {/if}
@@ -983,12 +1003,12 @@
                 />
               </div>
               <div class="row">
-                {@render row("Wait for game or app", "In Auto or App mode (without fallback), wait at 0 MB/s until the target window is active.")}
+                {@render row("Wait for game or app", "In Auto or App mode (without fallback), write nothing while the target window is away. Recording pauses and resumes in the same file.")}
                 <Toggle on={s.continuous.wait_for_source} label="Wait for game or app" onchange={(v) => edit((d) => (d.continuous.wait_for_source = v))} />
               </div>
               <div class="row">
-                {@render row("Split when app switches", "Finalize the active file and start a new one inside the new app's folder.")}
-                <Toggle on={s.continuous.split_on_app_change} label="Split when app switches" onchange={(v) => edit((d) => (d.continuous.split_on_app_change = v))} />
+                {@render row("New file when app switches", "Off keeps one file. On finishes it and starts another in the new app's folder.")}
+                <Toggle on={s.continuous.new_file_per_app} label="New file when app switches" onchange={(v) => edit((d) => (d.continuous.new_file_per_app = v))} />
               </div>
               <div class="row">
                 {@render row("Pause when idle", "Auto-pause when there is no mouse or keyboard input; resumes seamlessly on return.")}
@@ -1369,7 +1389,7 @@
           <h2>Capture</h2>
           <section class="card">
             <div class="row">
-              {@render row("Monitor", "Which screen to record.")}
+              {@render row("Monitor", "")}
               <Select
                 label="Monitor"
                 options={monitorOptions}
@@ -1387,13 +1407,13 @@
       </div>
 
       <section class="panel p-audio" id="audio">
-        <div class="p-head"><h2>Audio</h2><span class="p-sub">Tracks and app routing</span></div>
+        <div class="p-head"><h2>Audio</h2></div>
         <AudioPage {s} {status} {edit} />
       </section>
 
       <section class="panel p-clips" id="clips">
         <div class="p-head"><h2>Clips</h2></div>
-        <ClipsPage {s} {edit} />
+        <ClipsPage {s} {edit} onEdit={showEditor} />
       </section>
     </div>
   </main>
@@ -1566,7 +1586,7 @@
               <Toggle on={s.badge_during_replay} label="Also show while replay is on" onchange={(v) => edit((d) => (d.badge_during_replay = v))} />
             </div>
             <div class="row" class:dim={!s.recording_badge}>
-              {@render row("Corner", "Where it sits on the monitor.")}
+              {@render row("Corner", "")}
               <div class="corners" role="radiogroup" aria-label="Badge corner">
                 {#each corners as c (c.id)}
                   <button
@@ -1595,7 +1615,7 @@
           <h2>Badge style</h2>
           <section class="card" class:dim={!s.recording_badge}>
             <div class="row">
-              {@render row("Size", "Scales the whole badge.")}
+              {@render row("Size", "")}
               <SliderField label="Badge size" min={60} max={250} step={5} defaultValue={100} presets={[75, 100, 125, 150, 200]} value={s.badge_scale} format={(v) => `${v}%`} onchange={(v) => edit((d) => (d.badge_scale = Math.round(v)), 200)} />
             </div>
             <div class="row">
@@ -1603,7 +1623,7 @@
               <SliderField label="Badge opacity" min={20} max={100} step={5} defaultValue={88} presets={[50, 75, 88, 100]} value={s.badge_opacity} format={(v) => `${v}%`} onchange={(v) => edit((d) => (d.badge_opacity = Math.round(v)), 200)} />
             </div>
             <div class="row">
-              {@render row("Distance from the edge", "Gap between the badge and the monitor edge.")}
+              {@render row("Distance from the edge", "")}
               <SliderField label="Distance from the edge in pixels" min={0} max={120} step={2} hardMax={400} defaultValue={16} presets={[0, 8, 16, 32, 64]} value={s.badge_margin} format={(v) => `${v} px`} onchange={(v) => edit((d) => (d.badge_margin = Math.round(v)), 200)} />
             </div>
             <div class="row">
@@ -1648,7 +1668,7 @@
               <Toggle on={s.badge_clip_flash} label="Badge notifications" onchange={(v) => edit((d) => (d.badge_clip_flash = v))} />
             </div>
             <div class="row">
-              {@render row("Colors", "Background, text, the recording dot and the replay dot.")}
+              {@render row("Colors", "")}
               <div class="swatches">
                 {#each badgeColors as c (c.key)}
                   <label class="swatch" title={c.label}>
@@ -1738,7 +1758,7 @@
               <button class="btn" onclick={() => act(() => api.openLink("support"))}>Email us</button>
             </div>
             <div class="row">
-              {@render row("Support the developer", "SuiCap is free. A coffee helps keep it growing.")}
+              {@render row("Support the developer", "")}
               <button class="btn" onclick={() => act(() => api.openLink("coffee"))}>Buy me a coffee</button>
             </div>
           </section>
@@ -2763,6 +2783,15 @@
     min-width: 0;
     min-height: 0;
   }
+  /* The editor fills the same area as the dashboard, under the shared header. */
+  .editor-host {
+    min-width: 0;
+    min-height: 0;
+  }
+  .editor-host[hidden],
+  .dash[hidden] {
+    display: none;
+  }
   .dash:global(.grabbing),
   .m-body:global(.grabbing) {
     cursor: grabbing;
@@ -2780,6 +2809,11 @@
     gap: 22px;
     padding: 12px 10px 18px 28px;
     user-select: none;
+  }
+  /* In the editor the header gives some of its height back. */
+  .top.slim {
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
   .word {
     display: flex;

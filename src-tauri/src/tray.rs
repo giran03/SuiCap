@@ -298,8 +298,8 @@ pub fn open_settings(app: &AppHandle) {
         let built = WebviewWindowBuilder::new(&app, SETTINGS, WebviewUrl::App("index.html".into()))
             .title("SuiCap")
             .additional_browser_args(WEBVIEW_TRIM_ARGS)
-            .inner_size(1280.0, 780.0)
-            .min_inner_size(1280.0, 640.0)
+            .inner_size(crate::aspect::DEFAULT_SIZE.0, crate::aspect::DEFAULT_SIZE.1)
+            .min_inner_size(crate::aspect::MIN_SIZE.0, crate::aspect::MIN_SIZE.1)
             .decorations(false) // the page draws its own title bar (ui/TitleBar.svelte)
             .disable_drag_drop_handler() // the audio page uses HTML5 drag and drop
             .center()
@@ -307,8 +307,12 @@ pub fn open_settings(app: &AppHandle) {
             .build();
         match built {
             Ok(w) => {
-                w.on_window_event(|event| {
+                crate::aspect::lock(&w);
+                let handle = app.clone();
+                w.on_window_event(move |event| {
                     if matches!(event, WindowEvent::Destroyed) {
+                        // The editor lives in this window, so its file allowlist goes with it.
+                        handle.state::<crate::editor::EditorState>().clear();
                         suicap_core::apps::clear_caches();
                         suicap_core::pipeline::clear_preview_cache();
                         crate::commands::clear_icon_cache();

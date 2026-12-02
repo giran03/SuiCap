@@ -535,7 +535,7 @@ fn on_session_event(app: &AppHandle, e: SessionEvent) {
             st.error = Some(msg);
             st.buffered_secs = 0.0;
             st.buffered_mb = 0.0;
-            reset_recording_status(st);
+            // A running recording stays open across the rebuild; its own events say if it ended.
         }),
         SessionEvent::Status(s) => state.update_status(app, |st| {
             st.buffered_secs = s.buffered_secs;

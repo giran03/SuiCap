@@ -419,6 +419,29 @@ impl StreamParams {
     pub(crate) fn as_ptr(&self) -> *const ffi::AVCodecParameters {
         self.par
     }
+
+    /// True when packets encoded for `other` can go into a stream opened with `self`:
+    /// same codec, size, frame rate and codec headers.
+    pub(crate) fn same_format(&self, other: &Self) -> bool {
+        // SAFETY: both pointers are owned and immutable; extradata is `extradata_size` bytes
+        // long whenever it is not NULL.
+        unsafe {
+            let (a, b) = (&*self.par, &*other.par);
+            let headers = |p: &ffi::AVCodecParameters| {
+                if p.extradata.is_null() {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(p.extradata, p.extradata_size.max(0) as usize)
+                }
+            };
+            self.fps == other.fps
+                && a.codec_id == b.codec_id
+                && a.width == b.width
+                && a.height == b.height
+                && a.format == b.format
+                && headers(a) == headers(b)
+        }
+    }
 }
 
 impl Drop for StreamParams {

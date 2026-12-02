@@ -432,6 +432,7 @@ arizonasunshine2.exe
 ark recode.exe
 arkascended_be.exe
 arkhamvr.exe
+arkheron.exe
 arma2.exe
 arma2oa.exe
 arma2oa_be.exe
@@ -6283,6 +6284,7 @@ pesterquest.exe
 pesticide not required.exe
 pet idle.exe
 pet shop.exe
+petitplanet.exe
 pets hotel.exe
 pewdewredemption-win64-shipping.exe
 pewdiepielegendofthebrofist.exe

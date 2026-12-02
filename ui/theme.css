@@ -223,3 +223,29 @@ a {
     transition: none !important;
   }
 }
+
+/* Material Symbols (Google), thin by default. <Icon name="…" /> or class="ms" with the glyph name as text. */
+.ms {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  overflow: hidden;
+  font-family: "Material Symbols Outlined Variable";
+  font-size: 20px;
+  font-style: normal;
+  font-weight: 200;
+  font-variation-settings: "FILL" 0;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "liga";
+  user-select: none;
+}
+.ms.fill {
+  font-variation-settings: "FILL" 1;
+}

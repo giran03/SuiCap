@@ -1,3 +1,4 @@
+import "./fonts/icons.css";
 import "./theme.css";
 import { mount } from "svelte";
 import { getCurrentWindow } from "@tauri-apps/api/window";

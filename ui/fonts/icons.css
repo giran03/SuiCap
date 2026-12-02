@@ -1,0 +1,8 @@
+/* Subset of Material Symbols Outlined (FILL 0..1, wght 100..700), built by scripts/subset-icons.py. */
+@font-face {
+  font-family: "Material Symbols Outlined Variable";
+  font-style: normal;
+  font-display: block;
+  font-weight: 100 700;
+  src: url("./material-symbols-subset.woff2") format("woff2");
+}
